@@ -328,6 +328,9 @@ class BaseModel():
                 state['optimizers'].append(o.state_dict())
             for s in self.schedulers:
                 state['schedulers'].append(s.state_dict())
+            scaler = getattr(self, 'scaler', None)
+            if scaler is not None and scaler.is_enabled():
+                state['scaler'] = scaler.state_dict()
             save_filename = f'{current_iter}.state'
             save_path = os.path.join(self.opt['path']['training_states'], save_filename)
 
@@ -363,6 +366,9 @@ class BaseModel():
             self.schedulers[i].load_state_dict(s)
             # eta_mins = self.schedulers[i].eta_mins
             # self.schedulers[i].eta_mins = eta_mins
+        scaler = getattr(self, 'scaler', None)
+        if scaler is not None and scaler.is_enabled() and resume_state.get('scaler'):
+            scaler.load_state_dict(resume_state['scaler'])
             
 
     def reduce_loss_dict(self, loss_dict):

@@ -65,6 +65,24 @@ cd basicsr/ops/mda
 python setup.py build install
 ```
 
+## Test sequence length
+
+Set `datasets.val.sequence_length: 2` in the test YAML (or training YAML for
+validation) to return consecutive, nonoverlapping pairs. Omit it or use `-1`
+to keep whole clips. The last sequence may be shorter: five frames become
+`[1,2], [3,4], [5]`. Both cached and uncached datasets support this option.
+The original `num_frame` option does not control this splitting.
+
+The single-GPU model/metric code is unchanged: PSNR/SSIM are averaged over
+all original frames, including the short tail. Temporal context changes, so
+metric values need not match whole-clip inference. Model-side padding still
+applies (two dataset frames become four network frames), and sequences longer
+than 100 frames are still split internally by the original inference wrapper.
+Split outputs use `<clip>/sequence_<start>_<end>/` directories to avoid overwriting
+images (zero-based start, exclusive end); whole-clip output paths are unchanged.
+The upstream distributed test path already calls `test_by_patch()` without its
+required input; this dataset change does not repair that separate path.
+
 ## Test
 To test STDANetPP, you can simply use the following commands:
 

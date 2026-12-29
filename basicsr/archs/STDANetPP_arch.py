@@ -3,6 +3,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torchvision
 import warnings
+from functools import lru_cache
 
 from basicsr.archs.arch_util import flow_warp
 from basicsr.archs.spynet_arch import SpyNet
@@ -14,6 +15,15 @@ from einops.layers.torch import Rearrange
 from basicsr.archs.rvrt_arch import RSTBWithInputConv,Upsample
 from .arch_util import flow_warp, make_layer,ConvResidualBlocks
 
+
+@lru_cache(maxsize=16)
+def reference_grid_cached(h, w, device):
+    # Cache only constant coordinates, never tensors belonging to a training graph.
+    with torch.inference_mode(False):
+        ref_y, ref_x = torch.meshgrid(
+            torch.linspace(0.5, h - 0.5, h, dtype=torch.float32, device=device),
+            torch.linspace(0.5, w - 0.5, w, dtype=torch.float32, device=device), indexing='ij')
+        return ref_y.reshape(-1)[None], ref_x.reshape(-1)[None]
 
 
 @ARCH_REGISTRY.register()
@@ -74,7 +84,7 @@ class STDANetPP(nn.Module):
         modules = ['backward_1', 'forward_1', 'backward_2', 'forward_2']
         for i, module in enumerate(modules):
             if torch.cuda.is_available():
-                self.deform_align[module] = DeformableAttnBlocks(n_heads=6,n_points=8,d_model=mid_channels)  # n_points=8 là của code + pretrained, =4 là theo paper
+                self.deform_align[module] = DeformableAttnBlocks(n_heads=6,n_points=8,d_model=mid_channels)
                 self.ltff[module] = LTFF(stride=self.stride,mid_channels=mid_channels)
             
             self.backbone_res[module] = RSTBWithInputConv(
@@ -132,7 +142,7 @@ class STDANetPP(nn.Module):
                           'be used with CUDA enabled. Alignment is skipped now.')
 
     def check_if_mirror_extended(self, lqs):
-        self.is_mirror_extended = False
+        
 
         if lqs.size(1) % 2 == 0:
             lqs_1, lqs_2 = torch.chunk(lqs, 2, dim=1)
@@ -444,7 +454,7 @@ class LTFF(nn.Module):
         sampling_offsets = self.sampling_offsets(extra_feat).view(n*t,self.n_heads*self.n_points,2,(h//self.stride),(w//self.stride))
         
         # get deformable attention weights
-        extra_feat_attn = torch.cat([index_output_s1_extra_feat,output_s1_extra_feat,grid_flow_res.contiguous().view(n*t,2,h//self.stride,w//self.stride)],dim=1)
+        extra_feat_attn = extra_feat
         # n,t,n_heads,self.n_points,h//4,w//4 ---->  n,n_heads,h//4,w//4,t,points ---> n*n_heads,h//4,w//4,t*points
         attention_weights = self.attention_weights(extra_feat_attn).view(n,t,self.n_heads*self.n_points,h//self.stride,w//self.stride).view(n,t,self.n_heads,self.n_points,h//self.stride,w//self.stride).permute(0,2,4,5,1,3).contiguous().view(n*self.n_heads,(h//self.stride),(w//self.stride),t*self.n_points)
         attention_weights = torch.softmax(attention_weights,-1)
@@ -584,9 +594,9 @@ class DeformableAttnBlock_PDA(nn.Module):
     def flow_guid_offset(self,flow_cn1, flow_cn2, offset):
         N,HW,n_heads,n_levels,n_points,_ = offset.shape
         n,_,h,w = flow_cn1.shape
-        flow_0 = torch.zeros_like(flow_cn1).reshape(N,HW,1,1,1,2).repeat(1,1,n_heads,1,n_points,1)
-        flow_1_flat = flow_cn1.reshape(N,2,HW).transpose(1, 2).contiguous().reshape(N,HW,1,1,1,2).repeat(1,1,n_heads,1,n_points,1)
-        flow_2_flat = flow_cn2.reshape(N,2,HW).transpose(1, 2).contiguous().reshape(N,HW,1,1,1,2).repeat(1,1,n_heads,1,n_points,1)
+        flow_0 = torch.zeros_like(flow_cn1).reshape(N,HW,1,1,1,2)
+        flow_1_flat = flow_cn1.reshape(N,2,HW).transpose(1, 2).contiguous().reshape(N,HW,1,1,1,2)
+        flow_2_flat = flow_cn2.reshape(N,2,HW).transpose(1, 2).contiguous().reshape(N,HW,1,1,1,2)
         flow_stack = torch.cat([flow_0,flow_1_flat,flow_2_flat],3)
         
         offset_out = offset + flow_stack
@@ -602,14 +612,13 @@ class DeformableAttnBlock_PDA(nn.Module):
         # (patch_size,patch_size,2)
         p_n = torch.stack([p_n_x, p_n_y], -1).view(self.patch_size*self.patch_size,2).type(dtype)*1
         return p_n
-    def get_reference_points(self,spatial_shapes, valid_ratios, device):
+    def get_reference_points(self,h, w, valid_ratios, device):
         reference_points_list = []
-        for lvl, (H_, W_) in enumerate(spatial_shapes):
+        for lvl, (H_, W_) in enumerate([(h, w)]):
 
-            ref_y, ref_x = torch.meshgrid(torch.linspace(0.5, H_ - 0.5, H_, dtype=torch.float32, device=device),
-                                          torch.linspace(0.5, W_ - 0.5, W_, dtype=torch.float32, device=device))
-            ref_y = ref_y.reshape(-1)[None] / (valid_ratios[:, None, lvl, 1] * H_)
-            ref_x = ref_x.reshape(-1)[None] / (valid_ratios[:, None, lvl, 0] * W_)
+            ref_y, ref_x = reference_grid_cached(H_, W_, device)
+            ref_y = ref_y / (valid_ratios[:, None, lvl, 1] * H_)
+            ref_x = ref_x / (valid_ratios[:, None, lvl, 0] * W_)
             ref = torch.stack((ref_x, ref_y), -1)
             reference_points_list.append(ref)
         reference_points = torch.cat(reference_points_list, 1)
@@ -659,7 +668,7 @@ class DeformableAttnBlock_PDA(nn.Module):
 
         spatial_shapes,valid_ratios = self.preprocess(value)
         level_start_index = torch.cat((spatial_shapes.new_zeros((1, )), spatial_shapes.prod(1).cumsum(0)[:-1]))
-        reference_points = self.get_reference_points(spatial_shapes[0].reshape(1,2),valid_ratios,device=value.device)
+        reference_points = self.get_reference_points(h, w,valid_ratios,device=value.device)
 
         # reshape
         # n,t,c,h,w--->n,t,c,h*w---->n,t,h*w,c----->n,t*h*w,c
@@ -689,10 +698,10 @@ class DeformableAttnBlock_PDA(nn.Module):
         # init patch offsets (patch_size,patch_size,2)
         patch_point_offsets = self.get_point_patch_n(sampling_offsets.data.type()).view(1, 1, 1, 1, 1, self.patch_size*self.patch_size, 2) 
 
-        patch_point_offsets = patch_point_offsets.repeat(n, h*w, self.n_heads, self.n_levels, self.n_points,1,1) \
-                                * patch_offsets.view(n, h*w, self.n_heads, self.n_levels, self.n_points, 1, 1).repeat(1,1,1,1,1,self.patch_size*self.patch_size,2)
+        patch_point_offsets = patch_point_offsets \
+                                * patch_offsets.view(n, h*w, self.n_heads, self.n_levels, self.n_points, 1, 1)
         sampling_offsets = patch_point_offsets \
-                            + sampling_offsets.view(n, h*w, self.n_heads, self.n_levels, self.n_points, 1, 2).repeat(1,1,1,1,1,self.patch_size*self.patch_size,1)
+                            + sampling_offsets.view(n, h*w, self.n_heads, self.n_levels, self.n_points, 1, 2)
         
                            
         sampling_offsets = sampling_offsets.reshape(n,h*w, self.n_heads, self.n_levels, self.n_points*self.patch_size*self.patch_size, 2)

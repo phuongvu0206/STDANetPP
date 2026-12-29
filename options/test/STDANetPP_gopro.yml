@@ -26,6 +26,7 @@ datasets:
       type: disk
 
     num_frame: -1
+    sequence_length: -1  # Set 2 for consecutive pairs; keep the shorter final sequence.
 
 # network structures
 network_g:

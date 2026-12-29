@@ -86,6 +86,7 @@ def parse_options(root_path, is_train=True):
     
     parser.add_argument('--launcher', choices=['none', 'pytorch', 'slurm'], default='none', help='job launcher')
     parser.add_argument('--auto_resume', action='store_true')
+    parser.add_argument('--fp16', action='store_true', help='Train with CUDA FP16 mixed precision.')
     parser.add_argument('--debug', action='store_true')
     parser.add_argument('--local_rank', type=int, default=0)
     parser.add_argument(
@@ -131,6 +132,10 @@ def parse_options(root_path, is_train=True):
 
     opt['auto_resume'] = args.auto_resume
     opt['is_train'] = is_train
+    if args.fp16:
+        if not is_train:
+            parser.error('--fp16 is only supported for training')
+        opt['train']['fp16'] = True
 
     # debug setting
     if args.debug and not opt['name'].startswith('debug'):

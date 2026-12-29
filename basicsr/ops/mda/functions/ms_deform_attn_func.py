@@ -16,11 +16,12 @@ from torch.autograd import Function
 from torch.autograd.function import once_differentiable
 
 import MultiScaleDeformableAttention as MSDA 
-from torch.cuda.amp import custom_fwd,custom_bwd
+from torch.amp import custom_fwd, custom_bwd
 
 class MSDeformAttnFunction(Function):
     @staticmethod
-    # @custom_fwd(cast_inputs=torch.float32)
+    # Kernel CUDA chỉ hỗ trợ float32/float64; giữ phép toán này ở FP32 khi bật AMP.
+    @custom_fwd(device_type='cuda', cast_inputs=torch.float32)
     def forward(ctx, value, value_spatial_shapes, value_level_start_index, sampling_locations, attention_weights, im2col_step):
         ctx.im2col_step = im2col_step
         output = MSDA.ms_deform_attn_forward(
@@ -30,7 +31,7 @@ class MSDeformAttnFunction(Function):
 
     @staticmethod
     @once_differentiable
-    # @custom_bwd
+    @custom_bwd(device_type='cuda')
     def backward(ctx, grad_output):
         # no problem ?
         grad_output = grad_output.contiguous()

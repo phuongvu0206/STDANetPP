@@ -5,6 +5,7 @@ from pathlib import Path
 from torch.utils import data as data
 
 from basicsr.data.transforms import augment, paired_random_crop
+from basicsr.data.temporal import frame_range
 from basicsr.utils import FileClient, get_root_logger, imfrombytes, img2tensor
 from basicsr.utils.flow_util import dequantize_flow
 from basicsr.utils.registry import DATASET_REGISTRY
@@ -53,7 +54,7 @@ class DeblurRecurrentBSDDataset(data.Dataset):
         super(DeblurRecurrentBSDDataset, self).__init__()
         self.opt = opt
         self.gt_root, self.lq_root = Path(opt['dataroot_gt']), Path(opt['dataroot_lq'])
-        self.num_frame = opt['num_frame']
+        self.num_frame = frame_range(opt['num_frame'])[1]
         self.file_end = opt["file_end"]
         self.keys = []
         self.max_frames = {}
@@ -222,7 +223,7 @@ class DeblurRecurrentDataset(data.Dataset):
         super(DeblurRecurrentDataset, self).__init__()
         self.opt = opt
         self.gt_root, self.lq_root = Path(opt['dataroot_gt']), Path(opt['dataroot_lq'])
-        self.num_frame = opt['num_frame']
+        self.num_frame = frame_range(opt['num_frame'])[1]
         self.file_end = opt["file_end"]
         self.keys = []
         self.max_frames = {}

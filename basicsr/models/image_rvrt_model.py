@@ -86,6 +86,9 @@ class ModelVRT(BaseModel):
 
     def __init__(self, opt):
         super(ModelVRT, self).__init__(opt)
+        self.fp16 = self.is_train and opt['train'].get('fp16', False)
+        if self.fp16 and self.device.type != 'cuda':
+            raise ValueError('FP16 training requires CUDA.')
         if self.is_train:
             self.fix_flow_iter = opt['train'].get('fix_flow')
         
@@ -105,7 +108,7 @@ class ModelVRT(BaseModel):
         if self.is_train:
             self.init_training_settings()
         # self.loss = loss.Loss2(opt['loss_type'])
-        self.scaler = torch.cuda.amp.GradScaler()
+        self.scaler = torch.amp.GradScaler('cuda', enabled=self.fp16)
         self.no_fix_flow = self.opt["no_fix_flow"]
         self.have_fix_flow = False
     
@@ -341,7 +344,8 @@ class ModelVRT(BaseModel):
         n,t,c,h,w = self.lq.shape
         
         
-        output = self.net_g(self.lq)
+        with torch.autocast('cuda', dtype=torch.float16, enabled=self.fp16):
+            output = self.net_g(self.lq)
         
 
 
@@ -353,7 +357,7 @@ class ModelVRT(BaseModel):
         loss_dict = OrderedDict()
         # pixel loss
         
-        l_pix = self.cri_pix(output, self.gt)
+        l_pix = self.cri_pix(output.float(), self.gt)
         
         loss_dict['l_pix'] = l_pix
         
@@ -361,8 +365,9 @@ class ModelVRT(BaseModel):
         
         l_total = l_pix
 
-        l_total.backward()
-        self.optimizer_g.step()
+        self.scaler.scale(l_total).backward()
+        self.scaler.step(self.optimizer_g)
+        self.scaler.update()
         
         
         for k,v in self.reduce_loss_dict(loss_dict).items():
@@ -620,10 +625,9 @@ class ModelVRT(BaseModel):
                 cnt += 1
                 
             # show_lqs = torchvision.utils.make_grid(visuals['result'][:,:16,...].view(b*16,c,h,w),4)
-            if save_img:
-                for i in range(t):
-                    os.makedirs(osp.join(show_dir_name,"visualization", filenames[0]), exist_ok=True)
-                    torchvision.utils.save_image(visuals['result'][:,i,...],osp.join(show_dir_name,"visualization", filenames[0], f'{i:06d}.png'))
+            for i in range(t):
+                os.makedirs(osp.join(show_dir_name,"visualization", filenames[0]), exist_ok=True)
+                torchvision.utils.save_image(visuals['result'][:,i,...],osp.join(show_dir_name,"visualization", filenames[0], f'{i:06d}.png'))
 
             pbar.update(1)
             

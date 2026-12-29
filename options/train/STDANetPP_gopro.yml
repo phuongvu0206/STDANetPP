@@ -27,7 +27,8 @@ datasets:
       type: disk
     file_end: png
 
-    num_frame: 30
+    num_frame: [2, 5]  # Inclusive random length per batch; use 5 for a fixed length.
+    # Read max frames, then crop paired LQ/GT; clips must fit the maximum length.
     gt_size: 256
     interval_list: [1]
     random_reverse: false
@@ -51,6 +52,7 @@ datasets:
       type: disk
 
     num_frame: -1
+    sequence_length: -1  # Set 2 for consecutive pairs; keep the shorter final sequence.
 
 # network structures
 network_g:

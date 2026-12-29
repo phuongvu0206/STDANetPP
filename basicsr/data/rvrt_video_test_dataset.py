@@ -30,6 +30,8 @@ class VideoRecurrentRVRTTestDataset(data.Dataset):
     ├── ...
 
     For testing datasets, there is no need to prepare LMDB files.
+    Optional sequence_length: -1 keeps whole clips; a positive integer returns
+    nonoverlapping sequences, keeping a shorter final sequence.
 
     Args:
         opt (dict): Config for train dataset. It contains the following keys:
@@ -48,11 +50,18 @@ class VideoRecurrentRVRTTestDataset(data.Dataset):
     def __init__(self, opt):
         super(VideoRecurrentRVRTTestDataset, self).__init__()
         self.opt = opt
+        # -1 keeps whole clips; a positive length creates consecutive sequences.
+        self.sequence_length = opt.get('sequence_length', -1)
+        if (isinstance(self.sequence_length, bool)
+                or not isinstance(self.sequence_length, int)
+                or (self.sequence_length != -1 and self.sequence_length <= 0)):
+            raise ValueError('sequence_length must be -1 or a positive integer')
         self.cache_data = opt['cache_data']
         self.gt_root, self.lq_root = opt['dataroot_gt'], opt['dataroot_lq']
         self.data_info = {'lq_path': [], 'gt_path': [], 'folder': [], 'idx': [], 'border': []}
 
         self.imgs_lq, self.imgs_gt = {}, {}
+        self.lq_paths = {}
         if 'meta_info_file' in opt:
             with open(opt['meta_info_file'], 'r') as fin:
                 subfolders = [line.split(' ')[0] for line in fin]
@@ -67,6 +76,7 @@ class VideoRecurrentRVRTTestDataset(data.Dataset):
             subfolder_name = osp.basename(subfolder_lq)
             img_paths_lq = sorted(list(utils_video.scandir(subfolder_lq, full_path=True)))
             img_paths_gt = sorted(list(utils_video.scandir(subfolder_gt, full_path=True)))
+            self.lq_paths[subfolder_name] = img_paths_lq
 
             max_idx = len(img_paths_lq)
             assert max_idx == len(img_paths_gt), (f'Different number of images in lq ({max_idx})'
@@ -94,17 +104,24 @@ class VideoRecurrentRVRTTestDataset(data.Dataset):
 
         # Find unique folder strings
         self.folders = sorted(list(set(self.data_info['folder'])))
+        self.sequences = []
+        for folder in self.folders:
+            length = len(self.imgs_lq[folder])
+            step = length if self.sequence_length == -1 else self.sequence_length
+            # Keep a shorter final sequence: every frame is evaluated once.
+            for start in range(0, length, max(1, step)):
+                self.sequences.append((folder, start, min(start + step, length)))
         self.sigma = opt['sigma'] / 255. if 'sigma' in opt else 0 # for non-blind video denoising
 
     def __getitem__(self, index):
-        folder = self.folders[index]
+        folder, start, end = self.sequences[index]
 
         if self.sigma:
         # for non-blind video denoising
             if self.cache_data:
-                imgs_gt = self.imgs_gt[folder]
+                imgs_gt = self.imgs_gt[folder][start:end]
             else:
-                imgs_gt = utils_video.read_img_seq(self.imgs_gt[folder])
+                imgs_gt = utils_video.read_img_seq(self.imgs_gt[folder][start:end])
 
             torch.manual_seed(0)
             noise_level = torch.ones((1, 1, 1, 1)) * self.sigma
@@ -115,21 +132,22 @@ class VideoRecurrentRVRTTestDataset(data.Dataset):
         else:
         # for video sr and deblurring
             if self.cache_data:
-                imgs_lq = self.imgs_lq[folder]
-                imgs_gt = self.imgs_gt[folder]
+                imgs_lq = self.imgs_lq[folder][start:end]
+                imgs_gt = self.imgs_gt[folder][start:end]
             else:
-                imgs_lq = utils_video.read_img_seq(self.imgs_lq[folder])
-                imgs_gt = utils_video.read_img_seq(self.imgs_gt[folder])
+                imgs_lq = utils_video.read_img_seq(self.imgs_lq[folder][start:end])
+                imgs_gt = utils_video.read_img_seq(self.imgs_gt[folder][start:end])
 
         return {
             'L': imgs_lq,
             'H': imgs_gt,
-            'folder': folder,
-            'lq_path': self.imgs_lq[folder],
+            'folder': (folder if self.sequence_length == -1
+                       else f'{folder}/sequence_{start:06d}_{end:06d}'),
+            'lq_path': self.lq_paths[folder][start:end],
         }
 
     def __len__(self):
-        return len(self.folders)
+        return len(self.sequences)
 
 
 class SingleVideoRecurrentTestDataset(data.Dataset):
