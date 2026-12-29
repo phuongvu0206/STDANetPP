@@ -354,6 +354,7 @@ class ModelVRT(BaseModel):
         # pixel loss
         
         l_pix = self.cri_pix(output, self.gt)
+        loss_dict.update(getattr(self.cri_pix, 'loss_terms', {}))
         
         loss_dict['l_pix'] = l_pix
         
@@ -366,6 +367,8 @@ class ModelVRT(BaseModel):
         
         
         for k,v in self.reduce_loss_dict(loss_dict).items():
+            if k not in self.log_dict:
+                self.log_dict[k] = AverageMeter()
             self.log_dict[k].update(v)
         # exit(0)
 
